@@ -2954,6 +2954,15 @@ impl HyperliquidHttpClient {
             ) {
                 Ok(mut report) => {
                     report.order_type = historical_order_type;
+                    if matches!(
+                        historical_order_type,
+                        OrderType::Market | OrderType::StopMarket | OrderType::MarketIfTouched
+                    ) && matches!(
+                        OrderStatus::from(entry.status),
+                        OrderStatus::Filled | OrderStatus::PartiallyFilled
+                    ) {
+                        report.price = None;
+                    }
                     report.ts_last = UnixNanos::from(entry.status_timestamp * 1_000_000);
                     reports.push(report);
                 }

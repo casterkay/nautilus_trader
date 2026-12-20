@@ -1,0 +1,27 @@
+python/pyproject.toml
+  s_680c9bb79f3be1::t_4611f47b7c674c 3
+crates/adapters/hyperliquid/src/execution.rs
+  s_680c9bb79f3be1::t_a2ca70c79ac56b 986-989
+crates/adapters/hyperliquid/src/http/parse.rs
+  s_680c9bb79f3be1::t_48d177bdc6a646 1094-1100
+.github/workflows/polymath-wheels.yml
+  s_680c9bb79f3be1::t_a2457d07bc980b 1-124
+crates/adapters/hyperliquid/src/http/client.rs
+  s_680c9bb79f3be1::t_3f9b7f4bc18e25 2957-2965
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "73441257bf746ad38f03bb743ab05b66bc9ba447",
+  "prompts": {},
+  "sessions": {
+    "s_680c9bb79f3be1": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "hilarious-stetson",
+        "model": "unknown"
+      },
+      "human_author": "casterkay <poetrycoder>"
+    }
+  }
+}

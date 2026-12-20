@@ -27,7 +27,6 @@ jobs:
       RUST_BACKTRACE: 1
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_RELEASE_LTO: thin
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 4
     steps:
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
@@ -119,6 +118,7 @@ jobs:
           sha256sum *.whl > SHA256SUMS.txt
           cat SHA256SUMS.txt
           gh release create "${GITHUB_REF_NAME}" *.whl SHA256SUMS.txt \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "${GITHUB_REF_NAME}" \
             --notes "Minimal patched NautilusTrader v2.0.0rc11 (cp313) with #5917 (requires_authoritative_fills) and #5991 (retain Hyperliquid limitPx on filled historical limit orders)." \
             --prerelease

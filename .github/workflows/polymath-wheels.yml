@@ -70,8 +70,8 @@ jobs:
         working-directory: python
         run: |
           MATURIN_VERSION="$(bash ../scripts/maturin-version.bash)"
-          uv run --no-project --with "maturin==${MATURIN_VERSION}" -- \
-            maturin build --locked --release --interpreter "$PYO3_PYTHON" --out ../dist
+          python -m pip install --no-cache-dir "maturin==${MATURIN_VERSION}"
+          maturin build --locked --release --interpreter "$PYO3_PYTHON" --out ../dist
           ls -lh ../dist
 
       - name: Smoke test wheel

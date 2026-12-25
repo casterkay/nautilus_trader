@@ -1,0 +1,21 @@
+crates/execution/src/matching_engine/mod.rs
+  s_1fe001dfb8ac44::t_6676c7245b6283 157,263,373,470-471,517,720,1138-1146,1177,1306
+crates/execution/tests/integration/matching_engine.rs
+  s_1fe001dfb8ac44::t_7c9e81ccaa6fbd 13511,13514,13516,14601-14610,14615,14617,14619-14620,14622-14627,14629-14630,14637,14640,14642,14644-14729,14737-14739,14741,14745,14747
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6e7a6064e7d76324ede880b38a9832d91040ea73",
+  "prompts": {},
+  "sessions": {
+    "s_1fe001dfb8ac44": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "248352a4-4e3e-40d4-9ec2-af2d92c3c351",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "casterkay <poetrycoder>"
+    }
+  }
+}

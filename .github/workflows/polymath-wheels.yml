@@ -120,5 +120,5 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" *.whl SHA256SUMS.txt \
             --repo "${GITHUB_REPOSITORY}" \
             --title "${GITHUB_REF_NAME}" \
-            --notes "Minimal patched NautilusTrader v2.0.0rc11 (cp313) with #5917 (requires_authoritative_fills) and #5991 (retain Hyperliquid limitPx on filled historical limit orders)." \
+            --notes "Minimal patched NautilusTrader v2.0.0rc11 (cp313) with #5917 (requires_authoritative_fills), #5991 (retain Hyperliquid limitPx on filled historical limit orders) and trade-through fills under queue tracking." \
             --prerelease

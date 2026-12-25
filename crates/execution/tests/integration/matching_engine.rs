@@ -14697,15 +14697,19 @@ fn test_l1_queue_position_cross_through_clears_queue_ahead(
 }
 
 // With nothing ahead of it, only the trade's time separates an order that was
-// resting (accepted at 100) from one the trade never met.
+// resting (accepted at 100) from one the trade never met. The order rests alone
+// inside the spread, or as the remainder after taking 2 at the ask.
 #[rstest]
-#[case::before_accept(99, false)]
-#[case::after_accept(101, true)]
+#[case::before_accept("100.00", 99, &[])]
+#[case::after_accept("100.00", 101, &["5.000"])]
+#[case::remainder_before_accept("101.00", 99, &["2.000"])]
+#[case::remainder_after_accept("101.00", 101, &["2.000", "3.000"])]
 fn test_l1_queue_position_late_trade_does_not_fill_unqueued_order(
     account_id: AccountId,
     instrument_eth_usdt: InstrumentAny,
+    #[case] order_price: &str,
     #[case] trade_ts: u64,
-    #[case] fills: bool,
+    #[case] expected: &[&str],
 ) {
     let clock = Rc::new(RefCell::new(VirtualClock::new()));
     clock.borrow_mut().set_time(UnixNanos::from(100));
@@ -14718,7 +14722,7 @@ fn test_l1_queue_position_late_trade_does_not_fill_unqueued_order(
         Price::from("99.00"),
         Price::from("101.00"),
         Quantity::from("10.000"),
-        Quantity::from("10.000"),
+        Quantity::from("2.000"),
         UnixNanos::default(),
         UnixNanos::default(),
     ));
@@ -14726,13 +14730,12 @@ fn test_l1_queue_position_late_trade_does_not_fill_unqueued_order(
     let mut order = OrderTestBuilder::new(OrderType::Limit)
         .instrument_id(instrument_id)
         .side(OrderSide::Buy)
-        .price(Price::from("100.00"))
+        .price(Price::from(order_price))
         .quantity(Quantity::from("5.000"))
         .client_order_id(ClientOrderId::from("O-19700101-000000-001-001-1"))
         .submit(true)
         .build();
     engine.process_order(&mut order, account_id);
-    clear_order_event_handler_messages(&handler);
 
     engine.process_trade_tick(&TradeTick::new(
         instrument_id,
@@ -14744,7 +14747,8 @@ fn test_l1_queue_position_late_trade_does_not_fill_unqueued_order(
         UnixNanos::from(101),
     ));
 
-    assert_eq!(!get_fill_quantities(&handler).is_empty(), fills);
+    let expected: Vec<Quantity> = expected.iter().copied().map(Quantity::from).collect();
+    assert_eq!(get_fill_quantities(&handler), expected);
 }
 
 #[rstest]

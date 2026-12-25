@@ -717,7 +717,9 @@ impl OrderMatchingEngine {
             return None;
         }
 
-        if self.trade_predates_queue(&client_order_id) {
+        // The rest of an order that partly filled on arrival never joined a tracked queue
+        let joined_ts = self.queue_joined.get(&client_order_id).copied();
+        if self.trade_predates(joined_ts.or_else(|| order.ts_accepted())) {
             return None;
         }
 
@@ -1135,13 +1137,13 @@ impl OrderMatchingEngine {
         self.queue_stale_scratch = stale;
     }
 
-    /// Whether the current trade happened before the order joined its queue.
+    /// Whether the current trade happened before an order joined its queue.
     ///
     /// Venues report trades late, so one can arrive after an order it never met.
-    fn trade_predates_queue(&self, client_order_id: &ClientOrderId) -> bool {
+    fn trade_predates(&self, joined_ts: Option<UnixNanos>) -> bool {
         self.last_trade_ts
-            .zip(self.queue_joined.get(client_order_id))
-            .is_some_and(|(trade_ts, joined_ts)| trade_ts < *joined_ts)
+            .zip(joined_ts)
+            .is_some_and(|(trade_ts, joined_ts)| trade_ts < joined_ts)
     }
 
     /// Clears the queue of every order the trade printed through.
@@ -1174,7 +1176,8 @@ impl OrderMatchingEngine {
                 OrderSide::Sell => trade_price_raw > order_price_raw,
             };
 
-            if crossed && !self.trade_predates_queue(&client_order_id) {
+            let joined_ts = self.queue_joined.get(&client_order_id).copied();
+            if crossed && !self.trade_predates(joined_ts) {
                 self.queue_pending.shift_remove(&client_order_id);
                 self.queue_ahead_orders.shift_remove(&client_order_id);
                 self.queue_ahead_total

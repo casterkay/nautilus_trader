@@ -1,0 +1,19 @@
+.github/workflows/polymath-wheels.yml
+  s_680c9bb79f3be1::t_6aa6ab8ea15c64 121
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7fa2ed5a935cb25dcbb4f5d49e9a08994ac9ffdb",
+  "prompts": {},
+  "sessions": {
+    "s_680c9bb79f3be1": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "hilarious-stetson",
+        "model": "unknown"
+      },
+      "human_author": "casterkay <poetrycoder>"
+    }
+  }
+}

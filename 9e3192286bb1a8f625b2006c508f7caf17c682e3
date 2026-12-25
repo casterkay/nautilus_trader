@@ -1,0 +1,33 @@
+crates/adapters/hyperliquid/tests/integration/http.rs
+  s_680c9bb79f3be1::t_e844564c6352d2 2839
+crates/adapters/hyperliquid/src/http/client.rs
+  s_680c9bb79f3be1::t_1674ca7178fff8 3128-3136
+  s_680c9bb79f3be1::t_6fa5219f4dd7f4 7026-7027
+  s_680c9bb79f3be1::t_6658238976898f 7036-7037,7047-7048
+crates/adapters/hyperliquid/tests/integration/exec_client.rs
+  s_680c9bb79f3be1::t_b74c00eb7491fa 4105
+  s_680c9bb79f3be1::t_b171dbd71bbead 8865
+  s_680c9bb79f3be1::t_8aa604da427d93 14012
+  s_680c9bb79f3be1::t_cfcf4a4328736f 13950,13961,13994-13998,14010,14013
+  s_680c9bb79f3be1::t_f4bd6820e658a0 14021
+  s_680c9bb79f3be1::t_cb53360f2e0df9 13942-13949,13951-13960,13962-13993,13999-14009,14011,14014-14020,14022-14023
+crates/adapters/hyperliquid/src/http/parse.rs
+  s_680c9bb79f3be1::t_0d7312dd302298 1094-1100
+  s_680c9bb79f3be1::t_61184248fa155a 3142
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9e3192286bb1a8f625b2006c508f7caf17c682e3",
+  "prompts": {},
+  "sessions": {
+    "s_680c9bb79f3be1": {
+      "agent_id": {
+        "tool": "windsurf",
+        "id": "hilarious-stetson",
+        "model": "unknown"
+      },
+      "human_author": "casterkay <poetrycoder>"
+    }
+  }
+}

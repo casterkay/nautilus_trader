@@ -13508,7 +13508,19 @@ fn get_l1_queue_position_engine(
     Rc<RefCell<Cache>>,
     TypedIntoMessageSavingHandler<OrderEventAny>,
 ) {
+    get_l1_queue_position_engine_at(instrument, UnixNanos::default())
+}
+
+fn get_l1_queue_position_engine_at(
+    instrument: InstrumentAny,
+    now: UnixNanos,
+) -> (
+    CachingEngine,
+    Rc<RefCell<Cache>>,
+    TypedIntoMessageSavingHandler<OrderEventAny>,
+) {
     let clock = Rc::new(RefCell::new(VirtualClock::new()));
+    clock.borrow_mut().set_time(now);
     let cache = Rc::new(RefCell::new(Cache::default()));
 
     let handler = order_event_handler_with_cache(Rc::clone(&cache));
@@ -14587,21 +14599,26 @@ fn test_l1_queue_position_at_bbo_trades_decrement_queue(
     assert_eq!(fills[0].last_qty, Quantity::from("100.000"));
 }
 
-// A trade printing through the order's price must not bypass an active
-// queue. With `queue_ahead > 0` the order does not fill even when the
-// trade price crosses through.
+// A trade printing beyond the order's price proves its whole level was taken, so
+// the order fills even with `queue_ahead > 0`. A trade from before the order was
+// accepted, but reported after, cannot fill it.
 #[rstest]
-#[case::buy(OrderSide::Buy, "99.00", "98.00", AggressorSide::Sell)]
-#[case::sell(OrderSide::Sell, "101.00", "102.00", AggressorSide::Buy)]
-fn test_l1_queue_position_cross_through_with_queue_ahead_does_not_fill(
+#[case::buy(OrderSide::Buy, "99.00", "98.00", AggressorSide::Sell, 101, 1)]
+#[case::sell(OrderSide::Sell, "101.00", "102.00", AggressorSide::Buy, 101, 1)]
+#[case::buy_late_report(OrderSide::Buy, "99.00", "98.00", AggressorSide::Sell, 99, 0)]
+#[case::sell_late_report(OrderSide::Sell, "101.00", "102.00", AggressorSide::Buy, 99, 0)]
+fn test_l1_queue_position_cross_through_clears_queue_ahead(
     account_id: AccountId,
     instrument_eth_usdt: InstrumentAny,
     #[case] order_side: OrderSide,
     #[case] order_price: &str,
     #[case] trade_price: &str,
     #[case] aggressor_side: AggressorSide,
+    #[case] trade_ts: u64,
+    #[case] expected_fills: usize,
 ) {
-    let (mut engine, _cache, handler) = get_l1_queue_position_engine(instrument_eth_usdt.clone());
+    let (mut engine, _cache, handler) =
+        get_l1_queue_position_engine_at(instrument_eth_usdt.clone(), UnixNanos::from(100));
 
     let quote0 = QuoteTick::new(
         instrument_eth_usdt.id(),
@@ -14633,8 +14650,8 @@ fn test_l1_queue_position_cross_through_with_queue_ahead_does_not_fill(
         Quantity::from("5.000"),
         aggressor_side,
         TradeId::new("1"),
-        UnixNanos::from(1),
-        UnixNanos::from(1),
+        UnixNanos::from(trade_ts),
+        UnixNanos::from(101),
     );
     engine.process_trade_tick(&trade);
 
@@ -14643,8 +14660,7 @@ fn test_l1_queue_position_cross_through_with_queue_ahead_does_not_fill(
             .iter()
             .filter(|e| matches!(e, OrderEventAny::Filled(_)))
             .count(),
-        0,
-        "cross-through trade must not fill while queue_ahead > 0",
+        expected_fills,
     );
 }
 

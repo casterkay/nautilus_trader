@@ -983,6 +983,7 @@ impl OrderMatchingEngine {
 
     pub(super) fn finish_trade_iteration(&mut self) {
         self.last_trade_size = None;
+        self.last_trade_ts = None;
 
         // L1 limit settlement shares this trade's budget until fresh market data replaces it
         if self.l1_trade_size.is_none() {

@@ -140,6 +140,7 @@ pub struct OrderMatchingEngine {
     orders: MatchingOrders,
     ids_generator: IdsGenerator,
     last_trade_size: Option<Quantity>,
+    last_trade_ts: Option<UnixNanos>,
     l1_trade_size: Option<QuantityRaw>,
     trade_consumption: QuantityRaw,
     bid_consumption: IndexMap<PriceRaw, (QuantityRaw, QuantityRaw)>,
@@ -244,6 +245,7 @@ impl OrderMatchingEngine {
             orders: MatchingOrders::default(),
             ids_generator,
             last_trade_size: None,
+            last_trade_ts: None,
             l1_trade_size: None,
             trade_consumption: 0,
             bid_consumption: IndexMap::new(),
@@ -352,6 +354,7 @@ impl OrderMatchingEngine {
         self.target_ask = None;
         self.target_last = None;
         self.last_trade_size = None;
+        self.last_trade_ts = None;
         self.l1_trade_size = None;
         self.trade_consumption = 0;
         self.bid_consumption.clear();
@@ -704,6 +707,14 @@ impl OrderMatchingEngine {
             && let Some(order_price) = order.price()
             && order_price.raw() == tracked_price_raw
             && ahead_raw > 0
+        {
+            return None;
+        }
+
+        // A trade reported late cannot fill an order the venue accepted after it
+        if self.last_trade_size.is_some()
+            && let (Some(trade_ts), Some(accepted_ts)) = (self.last_trade_ts, order.ts_accepted())
+            && trade_ts < accepted_ts
         {
             return None;
         }
@@ -1122,22 +1133,31 @@ impl OrderMatchingEngine {
         self.queue_stale_scratch = stale;
     }
 
-    fn resolve_pending_on_trade(&mut self, trade_price_raw: PriceRaw) {
-        let mut pending = Self::take_cleared(&mut self.queue_pending_scratch);
-        pending.extend(
+    /// Clears the queue of every order the trade printed through.
+    ///
+    /// Price priority means a worse price only trades once the whole better level has,
+    /// so whatever is still tracked ahead was filled or canceled.
+    fn clear_crossed_queues_on_trade(&mut self, trade_price_raw: PriceRaw) {
+        let mut tracked = Self::take_cleared(&mut self.queue_pending_scratch);
+        tracked.extend(
             self.queue_pending
                 .iter()
                 .map(|(&client_order_id, &price_raw)| (client_order_id, price_raw)),
         );
+        tracked.extend(
+            self.queue_ahead_total
+                .iter()
+                .filter(|(_, (_, ahead_raw))| *ahead_raw > 0)
+                .map(|(&client_order_id, &(price_raw, _))| (client_order_id, price_raw)),
+        );
         let mut stale = Self::take_cleared(&mut self.queue_stale_scratch);
 
-        for (client_order_id, order_price_raw) in pending.iter().copied() {
+        for (client_order_id, order_price_raw) in tracked.iter().copied() {
             let Some(side) = self.queue_order_side(client_order_id) else {
                 stale.push(client_order_id);
                 continue;
             };
 
-            // Trade through a pending level proves the queue was crossed
             let crossed = match side {
                 OrderSide::Buy => trade_price_raw < order_price_raw,
                 OrderSide::Sell => trade_price_raw > order_price_raw,
@@ -1145,6 +1165,7 @@ impl OrderMatchingEngine {
 
             if crossed {
                 self.queue_pending.shift_remove(&client_order_id);
+                self.queue_ahead_orders.shift_remove(&client_order_id);
                 self.queue_ahead_total
                     .insert(client_order_id, (order_price_raw, 0));
             }
@@ -1154,7 +1175,7 @@ impl OrderMatchingEngine {
             self.remove_queue_position(id);
         }
 
-        self.queue_pending_scratch = pending;
+        self.queue_pending_scratch = tracked;
         self.queue_stale_scratch = stale;
     }
 
@@ -1941,6 +1962,7 @@ impl OrderMatchingEngine {
         let aggressor_side = trade.aggressor_side;
         let (original_bid, original_ask) = self.update_trade_prices(trade);
         self.start_trade_iteration(trade.size);
+        self.last_trade_ts = Some(trade.ts_event);
 
         if self.config.liquidity_consumption && self.book_type != BookType::L1_MBP {
             self.seed_trade_consumption(
@@ -4164,7 +4186,7 @@ impl OrderMatchingEngine {
             return;
         };
 
-        self.resolve_pending_on_trade(price.raw());
+        self.clear_crossed_queues_on_trade(price.raw());
         self.decrement_queue_on_trade(price.raw(), size.raw(), aggressor_side);
     }
 

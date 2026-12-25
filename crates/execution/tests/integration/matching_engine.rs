@@ -13508,19 +13508,17 @@ fn get_l1_queue_position_engine(
     Rc<RefCell<Cache>>,
     TypedIntoMessageSavingHandler<OrderEventAny>,
 ) {
-    get_l1_queue_position_engine_at(instrument, UnixNanos::default())
+    get_l1_queue_position_engine_with_clock(instrument, Rc::new(RefCell::new(VirtualClock::new())))
 }
 
-fn get_l1_queue_position_engine_at(
+fn get_l1_queue_position_engine_with_clock(
     instrument: InstrumentAny,
-    now: UnixNanos,
+    clock: Rc<RefCell<VirtualClock>>,
 ) -> (
     CachingEngine,
     Rc<RefCell<Cache>>,
     TypedIntoMessageSavingHandler<OrderEventAny>,
 ) {
-    let clock = Rc::new(RefCell::new(VirtualClock::new()));
-    clock.borrow_mut().set_time(now);
     let cache = Rc::new(RefCell::new(Cache::default()));
 
     let handler = order_event_handler_with_cache(Rc::clone(&cache));
@@ -14600,42 +14598,135 @@ fn test_l1_queue_position_at_bbo_trades_decrement_queue(
 }
 
 // A trade printing beyond the order's price proves its whole level was taken, so
-// the order fills even with `queue_ahead > 0`. A trade from before the order was
-// accepted, but reported after, cannot fill it.
+// the order fills even with `queue_ahead > 0`. A trade from before the order joined
+// that queue, by acceptance at 100 or by repricing at 200, proves nothing about it:
+// it neither fills the order nor clears the queue for the next small print.
 #[rstest]
-#[case::buy(OrderSide::Buy, "99.00", "98.00", AggressorSide::Sell, 101, 1)]
-#[case::sell(OrderSide::Sell, "101.00", "102.00", AggressorSide::Buy, 101, 1)]
-#[case::buy_late_report(OrderSide::Buy, "99.00", "98.00", AggressorSide::Sell, 99, 0)]
-#[case::sell_late_report(OrderSide::Sell, "101.00", "102.00", AggressorSide::Buy, 99, 0)]
+#[case::buy(OrderSide::Buy, None, 101, true)]
+#[case::sell(OrderSide::Sell, None, 101, true)]
+#[case::buy_before_accept(OrderSide::Buy, None, 99, false)]
+#[case::sell_before_accept(OrderSide::Sell, None, 99, false)]
+#[case::buy_after_reprice(OrderSide::Buy, Some("97.00"), 201, true)]
+#[case::buy_before_reprice(OrderSide::Buy, Some("97.00"), 150, false)]
 fn test_l1_queue_position_cross_through_clears_queue_ahead(
     account_id: AccountId,
     instrument_eth_usdt: InstrumentAny,
     #[case] order_side: OrderSide,
-    #[case] order_price: &str,
-    #[case] trade_price: &str,
-    #[case] aggressor_side: AggressorSide,
+    #[case] repriced_from: Option<&str>,
     #[case] trade_ts: u64,
-    #[case] expected_fills: usize,
+    #[case] fills: bool,
 ) {
+    let clock = Rc::new(RefCell::new(VirtualClock::new()));
+    clock.borrow_mut().set_time(UnixNanos::from(100));
     let (mut engine, _cache, handler) =
-        get_l1_queue_position_engine_at(instrument_eth_usdt.clone(), UnixNanos::from(100));
+        get_l1_queue_position_engine_with_clock(instrument_eth_usdt.clone(), Rc::clone(&clock));
+    let instrument_id = instrument_eth_usdt.id();
+    let (touch, through, aggressor_side) = match order_side {
+        OrderSide::Buy => ("99.00", "98.00", AggressorSide::Sell),
+        OrderSide::Sell => ("101.00", "102.00", AggressorSide::Buy),
+    };
 
-    let quote0 = QuoteTick::new(
-        instrument_eth_usdt.id(),
+    engine.process_quote_tick(&QuoteTick::new(
+        instrument_id,
         Price::from("99.00"),
         Price::from("101.00"),
         Quantity::from("10.000"),
         Quantity::from("10.000"),
         UnixNanos::default(),
         UnixNanos::default(),
-    );
-    engine.process_quote_tick(&quote0);
+    ));
 
     // Limit at the BBO: tracked queue_ahead = 10
+    let client_order_id = ClientOrderId::from("O-19700101-000000-001-001-1");
     let mut order = OrderTestBuilder::new(OrderType::Limit)
-        .instrument_id(instrument_eth_usdt.id())
+        .instrument_id(instrument_id)
         .side(order_side)
-        .price(Price::from(order_price))
+        .price(Price::from(repriced_from.unwrap_or(touch)))
+        .quantity(Quantity::from("5.000"))
+        .client_order_id(client_order_id)
+        .submit(true)
+        .build();
+    engine.process_order(&mut order, account_id);
+
+    if repriced_from.is_some() {
+        clock.borrow_mut().set_time(UnixNanos::from(200));
+        engine.process_modify(
+            &ModifyOrder::new(
+                TraderId::test_default(),
+                Some(ClientId::from("CLIENT-001")),
+                StrategyId::test_default(),
+                instrument_id,
+                client_order_id,
+                Some(VenueOrderId::from("V1")),
+                None,
+                Some(Price::from(touch)),
+                None,
+                UUID4::new(),
+                UnixNanos::from(200),
+                None,
+                None, // correlation_id
+            ),
+            account_id,
+        );
+        assert!(
+            get_order_event_handler_messages(&handler)
+                .iter()
+                .any(|e| matches!(e, OrderEventAny::Updated(_))),
+        );
+    }
+    clear_order_event_handler_messages(&handler);
+
+    for (price, size, ts) in [(through, "5.000", trade_ts), (touch, "1.000", 300)] {
+        engine.process_trade_tick(&TradeTick::new(
+            instrument_id,
+            Price::from(price),
+            Quantity::from(size),
+            aggressor_side,
+            TradeId::new(price),
+            UnixNanos::from(ts),
+            UnixNanos::from(300),
+        ));
+    }
+
+    let expected = if fills {
+        vec![Quantity::from("5.000")]
+    } else {
+        vec![]
+    };
+    assert_eq!(get_fill_quantities(&handler), expected);
+}
+
+// With nothing ahead of it, only the trade's time separates an order that was
+// resting (accepted at 100) from one the trade never met.
+#[rstest]
+#[case::before_accept(99, false)]
+#[case::after_accept(101, true)]
+fn test_l1_queue_position_late_trade_does_not_fill_unqueued_order(
+    account_id: AccountId,
+    instrument_eth_usdt: InstrumentAny,
+    #[case] trade_ts: u64,
+    #[case] fills: bool,
+) {
+    let clock = Rc::new(RefCell::new(VirtualClock::new()));
+    clock.borrow_mut().set_time(UnixNanos::from(100));
+    let (mut engine, _cache, handler) =
+        get_l1_queue_position_engine_with_clock(instrument_eth_usdt.clone(), clock);
+    let instrument_id = instrument_eth_usdt.id();
+
+    engine.process_quote_tick(&QuoteTick::new(
+        instrument_id,
+        Price::from("99.00"),
+        Price::from("101.00"),
+        Quantity::from("10.000"),
+        Quantity::from("10.000"),
+        UnixNanos::default(),
+        UnixNanos::default(),
+    ));
+
+    let mut order = OrderTestBuilder::new(OrderType::Limit)
+        .instrument_id(instrument_id)
+        .side(OrderSide::Buy)
+        .price(Price::from("100.00"))
         .quantity(Quantity::from("5.000"))
         .client_order_id(ClientOrderId::from("O-19700101-000000-001-001-1"))
         .submit(true)
@@ -14643,25 +14734,17 @@ fn test_l1_queue_position_cross_through_clears_queue_ahead(
     engine.process_order(&mut order, account_id);
     clear_order_event_handler_messages(&handler);
 
-    // Trade prints through the order price.
-    let trade = TradeTick::new(
-        instrument_eth_usdt.id(),
-        Price::from(trade_price),
+    engine.process_trade_tick(&TradeTick::new(
+        instrument_id,
+        Price::from("99.00"),
         Quantity::from("5.000"),
-        aggressor_side,
+        AggressorSide::Sell,
         TradeId::new("1"),
         UnixNanos::from(trade_ts),
         UnixNanos::from(101),
-    );
-    engine.process_trade_tick(&trade);
+    ));
 
-    assert_eq!(
-        get_order_event_handler_messages(&handler)
-            .iter()
-            .filter(|e| matches!(e, OrderEventAny::Filled(_)))
-            .count(),
-        expected_fills,
-    );
+    assert_eq!(!get_fill_quantities(&handler).is_empty(), fills);
 }
 
 #[rstest]

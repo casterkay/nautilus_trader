@@ -154,6 +154,7 @@ pub struct OrderMatchingEngine {
     queue_snapshot_in_progress: bool,
     queue_ids_by_price: IndexMap<PriceRaw, IndexSet<ClientOrderId>>,
     queue_excess: IndexMap<ClientOrderId, QuantityRaw>,
+    queue_joined: IndexMap<ClientOrderId, UnixNanos>,
     queue_id_scratch: Vec<ClientOrderId>,
     queue_pending_scratch: Vec<(ClientOrderId, PriceRaw)>,
     queue_stale_scratch: Vec<ClientOrderId>,
@@ -259,6 +260,7 @@ impl OrderMatchingEngine {
             queue_snapshot_in_progress: false,
             queue_ids_by_price: IndexMap::new(),
             queue_excess: IndexMap::new(),
+            queue_joined: IndexMap::new(),
             queue_id_scratch: Vec::new(),
             queue_pending_scratch: Vec::new(),
             queue_stale_scratch: Vec::new(),
@@ -368,6 +370,7 @@ impl OrderMatchingEngine {
         self.queue_snapshot_in_progress = false;
         self.queue_ids_by_price.clear();
         self.queue_excess.clear();
+        self.queue_joined.clear();
         self.queue_id_scratch.clear();
         self.queue_pending_scratch.clear();
         self.queue_stale_scratch.clear();
@@ -464,6 +467,8 @@ impl OrderMatchingEngine {
         let client_order_id = order.client_order_id();
 
         self.remove_queue_position(client_order_id);
+        self.queue_joined
+            .insert(client_order_id, self.clock.borrow().timestamp_ns());
         self.queue_ids_by_price
             .entry(price.raw())
             .or_default()
@@ -509,6 +514,7 @@ impl OrderMatchingEngine {
             .map(|(price_raw, _)| price_raw);
         self.queue_ahead_orders.shift_remove(&client_order_id);
         self.queue_excess.shift_remove(&client_order_id);
+        self.queue_joined.shift_remove(&client_order_id);
 
         for price_raw in [pending_price, ahead_price].into_iter().flatten() {
             let remove_price = self
@@ -711,11 +717,7 @@ impl OrderMatchingEngine {
             return None;
         }
 
-        // A trade reported late cannot fill an order the venue accepted after it
-        if self.last_trade_size.is_some()
-            && let (Some(trade_ts), Some(accepted_ts)) = (self.last_trade_ts, order.ts_accepted())
-            && trade_ts < accepted_ts
-        {
+        if self.trade_predates_queue(&client_order_id) {
             return None;
         }
 
@@ -1133,6 +1135,15 @@ impl OrderMatchingEngine {
         self.queue_stale_scratch = stale;
     }
 
+    /// Whether the current trade happened before the order joined its queue.
+    ///
+    /// Venues report trades late, so one can arrive after an order it never met.
+    fn trade_predates_queue(&self, client_order_id: &ClientOrderId) -> bool {
+        self.last_trade_ts
+            .zip(self.queue_joined.get(client_order_id))
+            .is_some_and(|(trade_ts, joined_ts)| trade_ts < *joined_ts)
+    }
+
     /// Clears the queue of every order the trade printed through.
     ///
     /// Price priority means a worse price only trades once the whole better level has,
@@ -1163,7 +1174,7 @@ impl OrderMatchingEngine {
                 OrderSide::Sell => trade_price_raw > order_price_raw,
             };
 
-            if crossed {
+            if crossed && !self.trade_predates_queue(&client_order_id) {
                 self.queue_pending.shift_remove(&client_order_id);
                 self.queue_ahead_orders.shift_remove(&client_order_id);
                 self.queue_ahead_total
@@ -1292,6 +1303,7 @@ impl OrderMatchingEngine {
             self.queue_ahead_total.clear();
             self.queue_ids_by_price.clear();
             self.queue_excess.clear();
+            self.queue_joined.clear();
             self.prev_bid_price_raw = 0;
             self.prev_ask_price_raw = 0;
             self.tob_initialized = false;

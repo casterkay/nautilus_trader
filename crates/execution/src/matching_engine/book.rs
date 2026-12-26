@@ -531,6 +531,16 @@ impl OrderMatchingEngine {
                 return false;
             }
 
+            // A replayed print may have a new timestamp. Bound deduplication to the
+            // continuous lifetime of the queues that could consume it.
+            if self.config.queue_position && self.config.liquidity_consumption {
+                if self.queue_ids_by_price.is_empty() {
+                    self.l1_prints.clear();
+                } else if !self.l1_prints.insert(trade.trade_id) {
+                    return false;
+                }
+            }
+
             if !self.update_trade_or_skip(
                 trade.instrument_id,
                 trade.price,

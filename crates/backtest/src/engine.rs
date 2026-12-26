@@ -2179,19 +2179,43 @@ impl BacktestEngine {
         Ok(())
     }
 
-    fn advance_time_impl(&mut self, ts_now: UnixNanos) -> anyhow::Result<()> {
-        self.accumulate_time_events(ts_now);
+    fn next_queue_arrival(&self) -> Option<(UnixNanos, InstrumentId)> {
+        self.venues
+            .values()
+            .filter_map(|venue| venue.borrow().next_queue_arrival())
+            .min_by_key(|(ts, _)| *ts)
+    }
 
+    // An L1 order joins the book at wire arrival, before a later print can alter depth.
+    fn next_replay_event(&mut self, until: UnixNanos) -> anyhow::Result<Option<UnixNanos>> {
+        loop {
+            self.accumulate_time_events(until);
+            let timer = self.accumulator.peek_next_time().filter(|ts| *ts <= until);
+            let Some((ts, id)) = self
+                .next_queue_arrival()
+                .filter(|(ts, _)| *ts <= until && timer.is_none_or(|t| *ts < t))
+            else {
+                return Ok(timer);
+            };
+            self.last_ns = ts;
+            Self::set_all_clocks_time(&self.collect_all_clocks(), ts);
+            logging_clock_set_static_time(ts.as_u64());
+            self.settle_venues(ts, SettlementScope::Data(Some(id)))?;
+
+            if self.kernel.is_shutdown_requested() {
+                self.accumulator.clear();
+                return Ok(None);
+            }
+        }
+    }
+
+    fn advance_time_impl(&mut self, ts_now: UnixNanos) -> anyhow::Result<()> {
         // Process events with ts_event < ts_now
         let ts_before = ts_now.saturating_sub(DurationNanos::new(1));
 
         let mut shutdown_at: Option<UnixNanos> = None;
 
-        while let Some(ts_event) = self
-            .accumulator
-            .peek_next_time()
-            .filter(|ts_event| *ts_event <= ts_before)
-        {
+        while let Some(ts_event) = self.next_replay_event(ts_before)? {
             let settlement_scope = self.run_timer_handlers_at(ts_event)?;
 
             if self.kernel.is_shutdown_requested() {
@@ -2207,15 +2231,13 @@ impl BacktestEngine {
                 shutdown_at = Some(ts_event);
                 break;
             }
-
-            self.accumulate_time_events(ts_now);
         }
 
         // On a mid-drain shutdown, anchor state at the firing timer's ts so
         // post-run settlement and backtest_end reflect the graceful stop
         if let Some(ts_event) = shutdown_at {
             self.last_ns = ts_event;
-        } else {
+        } else if !self.kernel.is_shutdown_requested() {
             self.last_ns = ts_now;
             Self::set_all_clocks_time(&self.collect_all_clocks(), ts_now);
             logging_clock_set_static_time(ts_now.as_u64());
@@ -2233,13 +2255,7 @@ impl BacktestEngine {
 
         let last_ns = self.last_ns;
 
-        self.accumulate_time_events(ts_now);
-
-        while let Some(ts_event) = self
-            .accumulator
-            .peek_next_time()
-            .filter(|ts_event| *ts_event <= ts_now)
-        {
+        while let Some(ts_event) = self.next_replay_event(ts_now)? {
             let settlement_scope = self.run_timer_handlers_at(ts_event)?;
 
             if self.kernel.is_shutdown_requested() {
@@ -2253,8 +2269,6 @@ impl BacktestEngine {
                 self.accumulator.clear();
                 break;
             }
-
-            self.accumulate_time_events(ts_now);
         }
 
         if !self.kernel.is_shutdown_requested() {
@@ -2267,8 +2281,11 @@ impl BacktestEngine {
     fn process_next_timer(&mut self) -> anyhow::Result<bool> {
         self.flush_accumulator_events(self.last_ns)?;
 
-        let min_next_time =
-            Self::next_timer_time(&self.collect_all_clocks()).filter(|time| *time > self.last_ns);
+        let min_next_time = Self::next_timer_time(&self.collect_all_clocks())
+            .into_iter()
+            .chain(self.next_queue_arrival().map(|(ts, _)| ts))
+            .filter(|time| *time > self.last_ns)
+            .min();
 
         match min_next_time {
             None => Ok(true),
@@ -5916,6 +5933,66 @@ mod tests {
         assert_eq!(
             matching.get_core().price_increment,
             original.price_increment()
+        );
+    }
+
+    #[rstest]
+    fn test_sparse_queue_joins_before_the_next_tick() {
+        let instrument = InstrumentAny::CryptoPerpetual(crypto_perpetual_ethusdt());
+        let id = instrument.id();
+        let mut engine = BacktestEngine::new(BacktestEngineConfig::default()).unwrap();
+        engine
+            .add_venue(
+                SimulatedVenueConfig::builder()
+                    .venue(id.venue)
+                    .oms_type(OmsType::Netting)
+                    .account_type(AccountType::Margin)
+                    .book_type(BookType::L1_MBP)
+                    .queue_position(true)
+                    .liquidity_consumption(true)
+                    .starting_balances(vec![Money::from("1_000_000 USDT")])
+                    .latency_model(LatencyModelHandle::new(StaticLatencyModel::new(
+                        DurationNanos::default(),
+                        DurationNanos::new(150),
+                        DurationNanos::default(),
+                        DurationNanos::default(),
+                    )))
+                    .fee_model(FeeModelAny::MakerTaker(MakerTakerFeeModel::zero()).into())
+                    .build()
+                    .unwrap(),
+            )
+            .unwrap();
+        engine.add_instrument(&instrument).unwrap();
+        let order = OrderTestBuilder::new(OrderType::Limit)
+            .trader_id(engine.trader_id())
+            .instrument_id(id)
+            .side(OrderSide::Buy)
+            .price(Price::from("1000.00"))
+            .quantity(Quantity::from("1.000"))
+            .build();
+        let cache = engine.kernel.cache();
+        cache
+            .borrow_mut()
+            .add_order(order.clone(), None, None, false)
+            .unwrap();
+        send_execution_command(TradingCommand::SubmitOrder(create_submit_order_command(
+            &order,
+        )));
+        engine.drain_command_queues().unwrap();
+        let accepted = || {
+            cache
+                .borrow()
+                .order(&order.client_order_id())
+                .unwrap()
+                .ts_accepted()
+        };
+        engine.advance_time_impl(100.into()).unwrap();
+        assert_eq!(accepted(), None);
+        engine.advance_time_impl(240.into()).unwrap();
+        assert_eq!(accepted(), Some(150.into()));
+        assert_eq!(
+            engine.kernel.clock.borrow().timestamp_ns(),
+            UnixNanos::from(240)
         );
     }
 

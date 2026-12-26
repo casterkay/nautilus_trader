@@ -918,6 +918,16 @@ impl SimulatedExchange {
             .any(|inflight| inflight.timestamp <= ts_now && inflight.matches_scope(ts_now, scope))
     }
 
+    /// Return the next arrival that must join the L1 queue before later ticks.
+    pub(crate) fn next_queue_arrival(&self) -> Option<(UnixNanos, InstrumentId)> {
+        if self.book_type != BookType::L1_MBP || !self.queue_position {
+            return None;
+        }
+        self.inflight_queue
+            .peek()
+            .map(|c| (c.timestamp, c.command.instrument_id()))
+    }
+
     /// Returns the latest arrival timestamp across all latency-deferred
     /// inflight commands, or `None` when the inflight queue is empty.
     ///

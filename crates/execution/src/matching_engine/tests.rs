@@ -4874,6 +4874,123 @@ fn test_l3_queue_position_replay_databento_mbo_stays_synced() {
 }
 
 #[rstest]
+fn test_l1_trade_cannot_match_or_reject_a_later_order(#[values(false, true)] idle: bool) {
+    let instrument = InstrumentAny::CryptoPerpetual(crypto_perpetual_ethusdt());
+    let (mut engine, cache) = get_queue_engine(instrument.clone(), BookType::L1_MBP);
+    engine.config.liquidity_consumption = true;
+    engine.process_quote_tick(&QuoteTick::new(
+        instrument.id(),
+        Price::from("100.00"),
+        Price::from("101.00"),
+        Quantity::from("10.000"),
+        Quantity::from("10.000"),
+        1.into(),
+        1.into(),
+    ));
+    engine.process_trade_tick(&TradeTick::new(
+        instrument.id(),
+        Price::from("99.00"),
+        Quantity::from("3.000"),
+        AggressorSide::Sell,
+        TradeId::from("PAST"),
+        2.into(),
+        2.into(),
+    ));
+
+    if idle {
+        // A command on another instrument settles all matching engines.
+        engine.iterate(3.into(), AggressorSide::NoAggressor);
+    }
+    let clock = Rc::new(RefCell::new(VirtualClock::new()));
+    clock.borrow_mut().advance_time(4.into(), true);
+    engine.clock = clock;
+    let id = ClientOrderId::from("LATER");
+    let mut order = OrderTestBuilder::new(OrderType::Limit)
+        .instrument_id(instrument.id())
+        .client_order_id(id)
+        .side(OrderSide::Buy)
+        .price(Price::from("100.00"))
+        .quantity(Quantity::from("5.000"))
+        .post_only(true)
+        .submit(true)
+        .build();
+    process_cached_order(&mut engine, &mut order, AccountId::from("SIM-001"));
+    engine.iterate(4.into(), AggressorSide::NoAggressor);
+    assert_eq!(
+        cache.borrow().order(&id).unwrap().status(),
+        OrderStatus::Accepted
+    );
+}
+
+#[rstest]
+#[case::buy(OrderSide::Buy, AggressorSide::Sell, "100.00")]
+#[case::sell(OrderSide::Sell, AggressorSide::Buy, "101.00")]
+fn test_l1_consumption_counts_each_print_once(
+    #[case] side: OrderSide,
+    #[case] aggressor: AggressorSide,
+    #[case] px: &str,
+    #[values(true, false)] drop_first: bool,
+) {
+    let instrument = InstrumentAny::CryptoPerpetual(crypto_perpetual_ethusdt());
+    let (mut engine, cache) = get_queue_engine(instrument.clone(), BookType::L1_MBP);
+    engine.config.liquidity_consumption = true;
+    let quote = |size: &str, ts: u64| {
+        QuoteTick::new(
+            instrument.id(),
+            Price::from("100.00"),
+            Price::from("101.00"),
+            Quantity::from(size),
+            Quantity::from(size),
+            ts.into(),
+            ts.into(),
+        )
+    };
+    engine.process_quote_tick(&quote("10.000", 1));
+    let id = ClientOrderId::from("QUEUE-PRINTS");
+    let mut order = OrderTestBuilder::new(OrderType::Limit)
+        .instrument_id(instrument.id())
+        .client_order_id(id)
+        .side(side)
+        .price(Price::from(px))
+        .quantity(Quantity::from("5.000"))
+        .submit(true)
+        .build();
+    process_cached_order(&mut engine, &mut order, AccountId::from("SIM-001"));
+    let print = |tid: &str, size: &str, recv: u64| {
+        TradeTick::new(
+            instrument.id(),
+            Price::from(px),
+            Quantity::from(size),
+            aggressor,
+            TradeId::from(tid),
+            recv.min(5).into(),
+            recv.into(),
+        )
+    };
+
+    if drop_first {
+        engine.process_quote_tick(&quote("4.000", 2));
+    }
+    engine.process_trade_tick(&print("A", "6.000", 3));
+    if !drop_first {
+        engine.process_quote_tick(&quote("4.000", 3));
+    }
+    engine.process_trade_tick(&print("B", "2.000", 4));
+    engine.process_trade_tick(&print("A", "6.000", 5));
+    assert_eq!(
+        cache.borrow().order(&id).unwrap().filled_qty(),
+        Quantity::from("0.000")
+    );
+
+    // A distinct print in the same venue timestamp consumes the last two ahead.
+    engine.process_trade_tick(&print("C", "3.000", 6));
+    assert_eq!(
+        cache.borrow().order(&id).unwrap().filled_qty(),
+        Quantity::from("1.000")
+    );
+}
+
+#[rstest]
 #[case::buy(OrderSide::Buy, AggressorSide::Sell)]
 #[case::sell(OrderSide::Sell, AggressorSide::Buy)]
 fn test_l1_partial_queue_trades_preserve_remaining_ahead(

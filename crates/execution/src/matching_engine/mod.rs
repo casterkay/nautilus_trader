@@ -141,6 +141,7 @@ pub struct OrderMatchingEngine {
     ids_generator: IdsGenerator,
     last_trade_size: Option<Quantity>,
     last_trade_ts: Option<UnixNanos>,
+    l1_prints: IndexSet<TradeId>,
     l1_trade_size: Option<QuantityRaw>,
     trade_consumption: QuantityRaw,
     bid_consumption: IndexMap<PriceRaw, (QuantityRaw, QuantityRaw)>,
@@ -247,6 +248,7 @@ impl OrderMatchingEngine {
             ids_generator,
             last_trade_size: None,
             last_trade_ts: None,
+            l1_prints: IndexSet::new(),
             l1_trade_size: None,
             trade_consumption: 0,
             bid_consumption: IndexMap::new(),
@@ -357,6 +359,7 @@ impl OrderMatchingEngine {
         self.target_last = None;
         self.last_trade_size = None;
         self.last_trade_ts = None;
+        self.l1_prints.clear();
         self.l1_trade_size = None;
         self.trade_consumption = 0;
         self.bid_consumption.clear();
@@ -599,7 +602,10 @@ impl OrderMatchingEngine {
                 continue;
             };
 
-            if order_price_raw != price_raw || ahead_raw == 0 {
+            if order_price_raw != price_raw
+                || ahead_raw == 0
+                || self.trade_predates(self.queue_joined.get(&client_order_id).copied())
+            {
                 continue;
             }
 
@@ -998,8 +1004,12 @@ impl OrderMatchingEngine {
 
         // Resolve pending snapshots when BBO reaches a tracked order's price
         self.resolve_pending_l1_snapshots(bid_price_raw, bid_size_raw, ask_price_raw, ask_size_raw);
-        self.cap_queue_ahead(bid_price_raw, bid_size_raw, Some(OrderSide::Buy));
-        self.cap_queue_ahead(ask_price_raw, ask_size_raw, Some(OrderSide::Sell));
+        // On a consumptive L1 tape a shrink may reflect a print still in flight.
+        // Let prints advance the queue at an occupied level, in either arrival order.
+        if !self.config.liquidity_consumption || !self.config.trade_execution {
+            self.cap_queue_ahead(bid_price_raw, bid_size_raw, Some(OrderSide::Buy));
+            self.cap_queue_ahead(ask_price_raw, ask_size_raw, Some(OrderSide::Sell));
+        }
     }
 
     fn adjust_l1_queue_on_price_move(
@@ -1013,8 +1023,7 @@ impl OrderMatchingEngine {
         let mut stale = Self::take_cleared(&mut self.queue_stale_scratch);
 
         for client_order_id in keys.iter().copied() {
-            let Some(&(order_price_raw, ahead_raw)) = self.queue_ahead_total.get(&client_order_id)
-            else {
+            let Some(&(order_price_raw, _)) = self.queue_ahead_total.get(&client_order_id) else {
                 continue;
             };
 
@@ -1037,9 +1046,6 @@ impl OrderMatchingEngine {
             if crossed {
                 self.queue_ahead_total
                     .insert(client_order_id, (order_price_raw, 0));
-            } else if order_price_raw == new_price_raw && ahead_raw > new_size_raw {
-                self.queue_ahead_total
-                    .insert(client_order_id, (order_price_raw, new_size_raw));
             }
         }
 
@@ -1142,6 +1148,8 @@ impl OrderMatchingEngine {
     /// Venues report trades late, so one can arrive after an order it never met.
     fn trade_predates(&self, joined_ts: Option<UnixNanos>) -> bool {
         self.last_trade_ts
+            // L1 settlement can still see this print after the trade iteration ends.
+            .or(self.l1_trade_size.map(|_| self.book.ts_last))
             .zip(joined_ts)
             .is_some_and(|(trade_ts, joined_ts)| trade_ts < joined_ts)
     }
@@ -3985,11 +3993,20 @@ impl OrderMatchingEngine {
         aggressor_side: AggressorSide,
         match_mode: OrderMatchMode,
     ) {
+        // A command-only pass must not turn the previous L1 trade back into a
+        // two-sided quote after restore_trade_prices restored the opposite touch.
+        let settling_print = self.config.queue_position
+            && self.l1_trade_size.is_some()
+            && self.last_trade_size.is_none();
+
         // Any new work required on idle iterations must run before this return
         // or keep the full path active through `has_nothing_to_match`
         if self.has_nothing_to_match(timestamp_ns) {
             self.process_trade_queue(aggressor_side);
-            self.sync_book_prices();
+
+            if !settling_print {
+                self.sync_book_prices();
+            }
             return;
         }
 
@@ -4008,7 +4025,10 @@ impl OrderMatchingEngine {
         // `last_trade_size` gate covers the no-aggressor trade-tick path
         // where `process_trade_tick` overrides both sides to the trade
         // price; without it the override is undone here.
-        if aggressor_side == AggressorSide::NoAggressor && self.last_trade_size.is_none() {
+        if aggressor_side == AggressorSide::NoAggressor
+            && self.last_trade_size.is_none()
+            && !settling_print
+        {
             if self.book_type == BookType::L1_MBP {
                 if let Some(bid) = self.book.best_bid_price() {
                     self.core.set_bid_raw(bid);
